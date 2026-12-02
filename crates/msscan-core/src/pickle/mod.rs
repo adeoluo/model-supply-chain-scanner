@@ -1616,8 +1616,29 @@ pub fn has_pickle_extension(name: &str) -> bool {
     ) || b == "data.pkl"
 }
 
+/// Whether a pickle can begin with opcode `op` when it has no PROTO header: the opcodes of every
+/// protocol that work on an empty stack. The unpickler runs a stream that begins with any of them.
+fn can_start_headerless_pickle(op: u8) -> bool {
+    matches!(
+        op,
+        // MARK, GLOBAL, the empty containers and the text and binary constants of protocols 0 and 1.
+        b'(' | b'c' | b']' | b'}' | b')' | b'N' | b'I' | b'J' | b'K' | b'L' | b'M' | b'F' | b'G'
+            | b'S' | b'T' | b'U' | b'V' | b'X' | b'P'
+            // LIST, DICT and APPENDS, which the first-byte check has always let through.
+            | b'l' | b'd' | b'e'
+            // Protocol 2: EXT1, EXT2, EXT4, NEWTRUE, NEWFALSE, LONG1, LONG4.
+            | 0x82..=0x84 | 0x88..=0x8b
+            // Protocol 3: BINBYTES, SHORT_BINBYTES.
+            | b'B' | b'C'
+            // Protocol 4: SHORT_BINUNICODE, BINUNICODE8, BINBYTES8, EMPTY_SET, FRAME.
+            | 0x8c..=0x8f | 0x95
+            // Protocol 5: BYTEARRAY8, NEXT_BUFFER.
+            | 0x96 | 0x97
+    )
+}
+
 /// Cheap check used by format detection: does `data` parse as at least one complete pickle,
-/// or as a truncated protocol 0/1 pickle that already imports globals or executes calls before EOF?
+/// or as a truncated headerless pickle that already imports globals or executes calls before EOF?
 pub fn is_pickle(data: &[u8]) -> bool {
     if data.is_empty() {
         return false;
@@ -1625,11 +1646,12 @@ pub fn is_pickle(data: &[u8]) -> bool {
     if looks_like_pickle_start(data) {
         return true;
     }
-    // Protocol 0 and 1 have no header: accept if a short prefix parses to STOP cleanly, OR
-    // if it starts with a valid pickle opcode and imports at least one global or triggers a
-    // call/malformed stream after executing real opcodes (Python executes every opcode before
-    // raising UnpicklingError on a missing trailing STOP byte).
-    if !b"(c]}NIJKLSTUVX)lde".contains(&data[0]) {
+    // PROTO is optional in every protocol, and protocols 0 and 1 never write it: accept if a
+    // short prefix parses to STOP cleanly, OR if it starts with a valid pickle opcode and imports
+    // at least one global or triggers a call/malformed stream after executing real opcodes
+    // (Python executes every opcode before raising UnpicklingError on a missing trailing STOP
+    // byte).
+    if !can_start_headerless_pickle(data[0]) {
         return false;
     }
     let limits = Limits {
