@@ -100,6 +100,23 @@ fn truncated_protocol_zero_pickle_without_stop_is_malicious() {
 }
 
 #[test]
+fn headerless_pickle_is_found_under_any_name() {
+    // Protocol 4 body with the PROTO opcode left out: Python loads it, so the scanner reads it.
+    let payload: &[u8] = b"\x8c\x02os\x8c\x06system\x93\x8c\x02id\x85R.";
+    for name in ["model.sav", "model.dat", "model.npy", "model.model", "model"] {
+        let r = scan(payload, name);
+        assert_eq!(r.format, "pickle", "{name}");
+        assert_eq!(r.verdict, Verdict::Malicious, "{name}: {:?}", r.findings);
+        assert!(rules(&r).contains(&ids::PICKLE_DANGEROUS_CALL), "{name}");
+    }
+    // The same bytes as a zip member whose name is not a pickle name.
+    let z = build(&[("weights/model.ckpt", payload, false)]);
+    let r = scan(&z, "bundle.zip");
+    assert_eq!(r.verdict, Verdict::Malicious, "{:?}", r.findings);
+    assert_eq!(r.imports[0].member, "bundle.zip/weights/model.ckpt");
+}
+
+#[test]
 fn npy_and_npz_object_arrays() {
     let d = npy("'|O'", "(1,)", GETCWD);
     let r = scan(&d, "a.npy");

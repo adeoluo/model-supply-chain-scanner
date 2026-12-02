@@ -504,6 +504,73 @@ fn is_pickle_detection() {
     assert!(!is_pickle(b"(garbage"));
 }
 
+/// `os.getcwd()` as a pickle body with no PROTO header: STACK_GLOBAL, empty tuple, REDUCE.
+fn headerless_getcwd() -> Vec<u8> {
+    P::raw().stack_global("os", "getcwd").op(b")R").stop()
+}
+
+#[test]
+fn headerless_pickle_of_any_protocol_is_detected() {
+    // Python's unpickler does not need PROTO, so a writer can leave it out. Every opcode that
+    // can legally come first must reach the analysis, whichever protocol introduced it.
+    let body = headerless_getcwd();
+    assert_eq!(body[0], 0x8c, "starts with SHORT_BINUNICODE");
+    assert!(is_pickle(&body));
+    assert_eq!(worst(&run(&body)), Severity::Critical);
+
+    // A value pushed and popped first, by each opcode that the first-byte check has to accept.
+    let frame = [&[0x95u8][..], &(body.len() as u64).to_le_bytes()].concat();
+    let leading: [(&str, &[u8]); 17] = [
+        ("FRAME", &frame),
+        ("BININT2", b"M\x01\x000"),
+        ("FLOAT", b"F1.5\n0"),
+        ("BINFLOAT", b"G\x00\x00\x00\x00\x00\x00\x00\x000"),
+        ("PERSID", b"Pid\n0"),
+        ("BINBYTES", b"B\x01\x00\x00\x00x0"),
+        ("SHORT_BINBYTES", b"C\x01x0"),
+        ("EXT1", b"\x82\x010"),
+        ("EXT2", b"\x83\x01\x000"),
+        ("EXT4", b"\x84\x01\x00\x00\x000"),
+        ("NEWTRUE", b"\x880"),
+        ("NEWFALSE", b"\x890"),
+        ("LONG1", b"\x8a\x01\x010"),
+        ("LONG4", b"\x8b\x01\x00\x00\x00\x010"),
+        ("BINUNICODE8", b"\x8d\x01\x00\x00\x00\x00\x00\x00\x00x0"),
+        ("BINBYTES8", b"\x8e\x01\x00\x00\x00\x00\x00\x00\x00x0"),
+        ("EMPTY_SET", b"\x8f0"),
+    ];
+    for (name, prefix) in leading {
+        let data = [prefix, &body[..]].concat();
+        assert!(is_pickle(&data), "{name} first");
+        assert_eq!(worst(&run(&data)), Severity::Critical, "{name} first");
+    }
+    let bytearray = [&b"\x96\x01\x00\x00\x00\x00\x00\x00\x00x0"[..], &body[..]].concat();
+    assert!(is_pickle(&bytearray), "BYTEARRAY8 first");
+}
+
+#[test]
+fn widened_first_byte_check_keeps_ordinary_files_out() {
+    // Files that begin with one of the newly accepted bytes and are not pickles.
+    assert!(
+        !is_pickle(b"BM\x36\x00\x0c\x00\x00\x00\x00\x00\x36\x00\x00\x00"),
+        "BMP image"
+    );
+    assert!(!is_pickle(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), "PNG image");
+    assert!(!is_pickle(b"GIF89a\x01\x00\x01\x00\x80\x00\x00"), "GIF image");
+    assert!(
+        !is_pickle(b"Changelog\n=========\n\nFirst release of the model.\n"),
+        "prose"
+    );
+    assert!(
+        !is_pickle(b"Model card for the classifier, trained on public data.\n"),
+        "prose"
+    );
+    assert!(!is_pickle(b"From the training run of March.\n"), "prose");
+    assert!(!is_pickle(b"Parameters: 12 layers\n"), "prose");
+    assert!(!is_pickle(&[0x8c, 0xff, 0x00, 0x01]), "length runs past the end");
+    assert!(!is_pickle(&[0x95, 0, 0, 0, 0, 0, 0, 0, 0]), "a frame and nothing else");
+}
+
 mod props {
     use super::*;
     use proptest::prelude::*;
